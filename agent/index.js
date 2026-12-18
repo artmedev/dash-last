@@ -10,6 +10,7 @@ import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 import { loadConfig, call, AGENT_DIR } from './config.js';
 import { redact } from './redact.js';
+import { claudeHome, projectDirFor, wipeSession, wipeStale } from './traces.js';
 
 const cfg = loadConfig(process.argv.slice(2));
 const RUNS_DIR = path.join(AGENT_DIR, 'runs');
@@ -152,26 +153,16 @@ async function startSession(run, prompt, lang, resume = false) {
 
 /**
  * Deletes what Claude Code keeps on disk for a finished run: the conversation transcript
- * (with page texts and screenshots), file-edit history and the run's prompt and log files.
+ * (with page texts and screenshots), file-edit history, todos, shell snapshots and the run's
+ * prompt and log files.
  */
 function wipeTraces(runId, claudeSession) {
-  const home = path.join(os.homedir(), '.claude');
-  const projectDir = path.join(home, 'projects', RUNS_DIR.replace(/[^a-zA-Z0-9]/g, '-'));
-  const targets = [
-    path.join(RUNS_DIR, `run-${runId}.md`),
-    path.join(RUNS_DIR, `run-${runId}.log`),
-  ];
-  if (claudeSession) {
-    targets.push(
-      path.join(projectDir, `${claudeSession}.jsonl`),
-      path.join(projectDir, claudeSession),
-      path.join(home, 'file-history', claudeSession),
-      path.join(home, 'session-env', claudeSession),
-    );
+  const home = claudeHome();
+  const warn = (m) => log(`run #${runId}: ${m}`);
+  for (const t of [path.join(RUNS_DIR, `run-${runId}.md`), path.join(RUNS_DIR, `run-${runId}.log`)]) {
+    try { fs.rmSync(t, { force: true }); } catch (e) { warn(`cannot delete ${t}: ${e.message}`); }
   }
-  for (const t of targets) {
-    try { fs.rmSync(t, { recursive: true, force: true }); } catch (e) { log(`run #${runId}: cannot delete ${t}: ${e.message}`); }
-  }
+  wipeSession(home, projectDirFor(home, RUNS_DIR), claudeSession, warn);
   log(`run #${runId}: local traces removed`);
 }
 
@@ -230,6 +221,11 @@ async function claimLoop() {
 async function resumeRuns() {
   try {
     const { runs } = await call(cfg, '/resume');
+    // A crash or reboot skips the wipe on Claude's exit: remove what is left of runs that are over
+    const removed = wipeStale(claudeHome(), RUNS_DIR, runs.map((r) => r.run.id), runs.map((r) => r.run.claude_session), log);
+    if (removed.runs.length || removed.sessions.length) {
+      log(`Removed local traces of finished runs (${removed.runs.length} run files, ${removed.sessions.length} Claude sessions)`);
+    }
     for (const { run, prompt, lang } of runs) {
       log(`run #${run.id}: resuming after agent restart`);
       await startSession(run, prompt, lang, true);

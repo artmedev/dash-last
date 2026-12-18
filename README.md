@@ -69,7 +69,9 @@ The agent token identifies your agent, so nobody else can pick up your runs.
 - The prompt forbids Claude to mention names, numbers or balances in the chat and tells it to read only
   the values it needs.
 - When a run ends, the agent deletes Claude Code's local transcript of it (page texts, screenshots),
-  its file history and the run's prompt and log files.
+  its file history, todos and shell snapshots, and the run's prompt and log files. At start-up it also
+  deletes what a crash or reboot left behind: files of runs that are no longer active and transcripts
+  in its Claude project folder that belong to no active run.
 - Limitation: Claude has to see the pages it works on, so page content goes to the Claude model under
   your Claude account. Only a scripted (non-AI) path for the known steps would avoid that.
 
