@@ -81,5 +81,18 @@ export async function migrate() {
     );
     CREATE INDEX IF NOT EXISTS goals_user_idx ON goals (user_id);
     ALTER TABLE todos ADD COLUMN IF NOT EXISTS goal_id INT REFERENCES goals(id) ON DELETE SET NULL;
+    -- Claude Code sign-in on the user's computer, as last reported by the agent (no tokens here)
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS claude_logged_in BOOLEAN;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS claude_login_expires_at TIMESTAMPTZ;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS claude_auth_checked_at TIMESTAMPTZ;
+    -- Sign-in flow started from Dash: state is requested | running | succeeded | failed | cancelled.
+    -- The link and the code are transient and cleared when the flow ends.
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS claude_login_state TEXT;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS claude_login_url TEXT;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS claude_login_code TEXT;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS claude_login_error TEXT;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS claude_login_at TIMESTAMPTZ;
+    -- Stable reason of a failed run that the UI can act on, e.g. 'claude_signed_out'
+    ALTER TABLE runs ADD COLUMN IF NOT EXISTS error_code TEXT;
   `);
 }

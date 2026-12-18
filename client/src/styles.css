@@ -83,6 +83,7 @@ input, select {
 .user img { width: 24px; height: 24px; border-radius: 50%; }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); vertical-align: middle; }
 .dot.on { background: var(--ok); }
+.dot.warn { background: var(--warn); }
 
 .section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -227,3 +228,6 @@ main > section + section { margin-top: 36px; }
 .date-btn { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 10px; border-radius: 17px; color: var(--muted); white-space: nowrap; }
 .date-btn.set { color: var(--text); }
 .date-text { font-size: 13px; }
+.claude-auth { border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); padding: 4px 0 12px; margin-bottom: 12px; }
+.code-row { display: flex; gap: 8px; margin-bottom: 8px; }
+.code-row input { flex: 1; min-width: 0; }

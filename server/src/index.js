@@ -22,6 +22,12 @@ const todayOf = (req) => {
   return isDate(t) ? t : new Date().toISOString().slice(0, 10);
 };
 const AGENT_ONLINE_MS = 60_000;
+// The agent kills `claude auth login` after 10 minutes; a flow older than this was lost (agent stopped)
+const CLAUDE_LOGIN_MAX_MS = 11 * 60_000;
+const CLAUDE_LOGIN_ERRORS = ['timeout', 'failed', 'cancelled', 'interrupted', 'cannot_start'];
+const claudeLoginStale = (u) =>
+  ['requested', 'running'].includes(u.claude_login_state) &&
+  (!u.claude_login_at || Date.now() - new Date(u.claude_login_at) > CLAUDE_LOGIN_MAX_MS);
 
 /** Error response: `code` is stable and translated by the client, `error` is English fallback text. */
 const fail = (res, status, code, error, extra = {}) => res.status(status).json({ code, error, ...extra });
@@ -63,7 +69,9 @@ api.use(requireUser);
 app.get('/api/me', optionalUser, wrap(async (req, res) => {
   if (!req.userId) return res.json(null);
   const { rows } = await q(
-    `SELECT id, email, name, picture, lang, agent_token_hash IS NOT NULL AS has_agent_token, agent_last_seen
+    `SELECT id, email, name, picture, lang, agent_token_hash IS NOT NULL AS has_agent_token, agent_last_seen,
+            claude_logged_in, claude_login_expires_at, claude_auth_checked_at,
+            claude_login_state, claude_login_url, claude_login_error, claude_login_at
      FROM users WHERE id = $1`,
     [req.userId],
   );
@@ -71,6 +79,16 @@ app.get('/api/me', optionalUser, wrap(async (req, res) => {
   const u = rows[0];
   u.agent_online = !!u.agent_last_seen && Date.now() - new Date(u.agent_last_seen) < AGENT_ONLINE_MS;
   u.is_superadmin = isSuperadmin(u.email);
+  // Sign-in flow started from Dash (the code typed by the user is never sent back)
+  const stale = claudeLoginStale(u);
+  u.claude_login = u.claude_login_state
+    ? {
+      state: stale ? 'failed' : u.claude_login_state,
+      url: stale ? null : u.claude_login_url,
+      error: stale ? 'timeout' : u.claude_login_error,
+    }
+    : null;
+  for (const k of ['claude_login_state', 'claude_login_url', 'claude_login_error', 'claude_login_at']) delete u[k];
   res.json(u);
 }));
 
@@ -87,6 +105,42 @@ api.post('/me/agent-token', wrap(async (req, res) => {
   const token = crypto.randomBytes(24).toString('base64url');
   await q(`UPDATE users SET agent_token_hash = $1 WHERE id = $2`, [sha256(token), req.userId]);
   res.json({ token });
+}));
+
+// ---------- Claude sign-in on the user's computer (performed by the agent) ----------
+// Asks the agent to run `claude auth login`; one sign-in at a time
+api.post('/me/claude-login', wrap(async (req, res) => {
+  const { rows } = await q(`SELECT claude_login_state, claude_login_at FROM users WHERE id = $1`, [req.userId]);
+  const u = rows[0];
+  if (['requested', 'running'].includes(u?.claude_login_state) && !claudeLoginStale(u)) return res.json({ ok: true });
+  await q(
+    `UPDATE users SET claude_login_state = 'requested', claude_login_url = NULL, claude_login_code = NULL,
+            claude_login_error = NULL, claude_login_at = now() WHERE id = $1`,
+    [req.userId],
+  );
+  res.json({ ok: true });
+}));
+
+// The code Claude's sign-in page shows; the agent passes it to the CLI and it is cleared then
+api.post('/me/claude-login/code', wrap(async (req, res) => {
+  const code = String(req.body?.code ?? '').trim().slice(0, 1000);
+  if (!code) return fail(res, 400, 'empty_code', 'Code is empty');
+  const { rowCount } = await q(
+    `UPDATE users SET claude_login_code = $2 WHERE id = $1 AND claude_login_state = 'running'`,
+    [req.userId, code],
+  );
+  if (!rowCount) return fail(res, 409, 'claude_login_inactive', 'Sign-in is not in progress');
+  res.json({ ok: true });
+}));
+
+api.post('/me/claude-login/cancel', wrap(async (req, res) => {
+  await q(
+    `UPDATE users SET claude_login_state = 'cancelled', claude_login_url = NULL, claude_login_code = NULL,
+            claude_login_error = 'cancelled'
+     WHERE id = $1 AND claude_login_state IN ('requested', 'running')`,
+    [req.userId],
+  );
+  res.json({ ok: true });
 }));
 
 // ---------- store ----------
@@ -126,7 +180,7 @@ api.get('/tasks', wrap(async (req, res) => {
   const { rows: tasks } = await q(
     `SELECT t.*,
        (SELECT row_to_json(r) FROM (
-          SELECT id, status, message, awaiting_user, created_at, updated_at FROM runs
+          SELECT id, status, message, error_code, awaiting_user, created_at, updated_at FROM runs
           WHERE task_id = t.id ORDER BY id DESC LIMIT 1) r) AS last_run
      FROM tasks t WHERE user_id = $1 ORDER BY t.id`,
     [req.userId],
@@ -346,7 +400,7 @@ const ACTIVE_RUN = `('pending','claimed','running')`;
 // Run chat for the user: run state + messages after a given id (incremental polling)
 api.get('/runs/:id', wrap(async (req, res) => {
   const { rows } = await q(
-    `SELECT r.id, r.status, r.message, r.awaiting_user, r.created_at, r.params->>'task_title' AS task_title,
+    `SELECT r.id, r.status, r.message, r.error_code, r.awaiting_user, r.created_at, r.params->>'task_title' AS task_title,
             u.agent_last_seen
      FROM runs r JOIN users u ON u.id = r.user_id
      WHERE r.id = $1 AND r.user_id = $2`,
@@ -403,10 +457,17 @@ agent.post('/claim', wrap(async (req, res) => {
                (SELECT lang FROM users WHERE id = runs.user_id) AS lang`,
     [req.userId],
   );
+  // Cheap check piggybacked on the poll: the user asked to sign in to Claude
+  const { rows: login } = await q(
+    `SELECT claude_login_state = 'requested' AND claude_login_at > now() - interval '11 minutes' AS requested
+     FROM users WHERE id = $1`,
+    [req.userId],
+  );
+  const claudeLogin = !!login[0]?.requested;
   const run = rows[0];
-  if (!run) return res.json({ run: null });
+  if (!run) return res.json({ run: null, claude_login: claudeLogin });
   const prompt = renderPrompt(run.slug, { ...run.params, run_id: run.id }, run.lang);
-  res.json({ run, prompt, lang: run.lang });
+  res.json({ run, prompt, lang: run.lang, claude_login: claudeLogin });
 }));
 
 // Runs already claimed but still active: a restarted agent resumes them
@@ -432,14 +493,17 @@ agent.post('/runs/:id/session', wrap(async (req, res) => {
 }));
 
 const RUN_STATUSES = ['running', 'succeeded', 'failed'];
+const RUN_ERROR_CODES = ['claude_signed_out'];
 agent.post('/runs/:id/status', wrap(async (req, res) => {
-  const { status, message } = req.body || {};
+  const { status, message, code } = req.body || {};
   if (!RUN_STATUSES.includes(status)) return fail(res, 400, 'bad_status', 'Bad status');
   const { rows } = await q(
     `UPDATE runs SET status=$1, message=COALESCE($2, message), updated_at=now(),
-            awaiting_user = CASE WHEN $1 = 'running' THEN awaiting_user ELSE false END
+            awaiting_user = CASE WHEN $1 = 'running' THEN awaiting_user ELSE false END,
+            error_code = COALESCE($5, error_code)
      WHERE id=$3 AND user_id=$4 AND status IN ('claimed','running') RETURNING *`,
-    [status, message ? String(message).slice(0, 4000) : null, req.params.id, req.userId],
+    [status, message ? String(message).slice(0, 4000) : null, req.params.id, req.userId,
+      RUN_ERROR_CODES.includes(code) ? code : null],
   );
   const run = rows[0];
   if (!run) return fail(res, 404, 'run_not_found', 'Run not found or already finished');
@@ -486,6 +550,62 @@ agent.post('/runs/:id/inbox', wrap(async (req, res) => {
   );
   messages.sort((a, b) => a.id - b.id);
   res.json({ status: rows[0].status, messages });
+}));
+
+// ---------- Claude sign-in state from the agent (only signed in / until when; never a token) ----------
+async function saveClaudeAuth(userId, body) {
+  if (typeof body?.loggedIn !== 'boolean') return;
+  const exp = body.loggedIn && body.loginExpiresAt && !Number.isNaN(Date.parse(body.loginExpiresAt))
+    ? new Date(body.loginExpiresAt).toISOString() : null;
+  await q(
+    `UPDATE users SET claude_logged_in = $2, claude_login_expires_at = $3, claude_auth_checked_at = now() WHERE id = $1`,
+    [userId, body.loggedIn, exp],
+  );
+}
+
+agent.post('/claude-auth', wrap(async (req, res) => {
+  if (typeof req.body?.loggedIn !== 'boolean') return fail(res, 400, 'bad_auth', 'loggedIn required');
+  await saveClaudeAuth(req.userId, req.body);
+  res.json({ ok: true });
+}));
+
+// The agent takes a requested sign-in; 409 when there is none (or it was cancelled)
+agent.post('/claude-login/start', wrap(async (req, res) => {
+  const { rowCount } = await q(
+    `UPDATE users SET claude_login_state = 'running', claude_login_at = now()
+     WHERE id = $1 AND claude_login_state = 'requested'`,
+    [req.userId],
+  );
+  if (!rowCount) return fail(res, 409, 'claude_login_inactive', 'No sign-in requested');
+  res.json({ ok: true });
+}));
+
+// While the CLI runs: the agent sends the sign-in link once it has it and gets the user's code
+// (handed over once, then cleared) and the state (anything but 'running' means stop)
+agent.post('/claude-login/poll', wrap(async (req, res) => {
+  const url = String(req.body?.url ?? '');
+  const { rows } = await q(
+    `WITH old AS (SELECT claude_login_code AS code FROM users WHERE id = $1 FOR UPDATE)
+     UPDATE users SET claude_login_code = NULL,
+            claude_login_url = CASE WHEN claude_login_state = 'running' AND $2 <> '' THEN $2 ELSE claude_login_url END
+     FROM old WHERE id = $1 RETURNING claude_login_state AS state, old.code`,
+    [req.userId, /^https:\/\/\S+$/.test(url) ? url.slice(0, 2000) : ''],
+  );
+  const r = rows[0] || {};
+  res.json({ state: r.state || null, code: r.state === 'running' ? r.code || null : null });
+}));
+
+// The CLI exited: the result, and the sign-in state read again with `claude auth status`
+agent.post('/claude-login/finish', wrap(async (req, res) => {
+  const ok = req.body?.ok === true;
+  const error = ok ? null : (CLAUDE_LOGIN_ERRORS.includes(req.body?.error) ? req.body.error : 'failed');
+  await q(
+    `UPDATE users SET claude_login_state = $2, claude_login_error = $3, claude_login_url = NULL, claude_login_code = NULL
+     WHERE id = $1 AND claude_login_state = 'running'`,
+    [req.userId, ok ? 'succeeded' : 'failed', error],
+  );
+  await saveClaudeAuth(req.userId, req.body?.auth);
+  res.json({ ok: true });
 }));
 
 // The agent router is mounted before /api, otherwise cookie auth would intercept it

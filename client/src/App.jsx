@@ -58,7 +58,7 @@ export default function App() {
         <Routes>
           {/* One page: goals, tasks, recurring tasks; the store and agent settings open as popups */}
           <Route path="/" element={<><Plan /><Tasks /></>} />
-          <Route path="/runs/:id" element={<RunChat />} />
+          <Route path="/runs/:id" element={<RunChat onAgent={() => setAgentOpen(true)} />} />
           <Route path="*" element={<Navigate to="/" />} />
         </Routes>
       </main>

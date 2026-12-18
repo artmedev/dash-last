@@ -61,6 +61,22 @@ The agent token identifies your agent, so nobody else can pick up your runs.
 4. Claude reports status with `node agent/report.js <id> running|succeeded|failed "..."`.
    After `succeeded` the recurring task is marked done for the current period.
 
+### Claude sign-in
+
+Claude Code on your computer has to be signed in. The agent checks `claude auth status` at start-up,
+every 10 minutes and after a run fails with a sign-in error, and sends Dash only whether Claude is
+signed in and until when. The agent icon gets a warning dot when Claude is signed out or the login
+ends within 3 days; a run that fails for this reason says so and offers to sign in.
+
+To sign in from Dash: agent icon → **Sign in to Claude**. The agent runs `claude auth login`, which
+opens the sign-in page in the default browser on your computer. Dash also shows the link in case the
+page did not open, and a field for the code Claude may show: the code goes to the CLI on your
+computer. One sign-in at a time; it is stopped after 10 minutes. The link and the code are cleared
+when the sign-in ends.
+
+For unattended use, run `claude setup-token` instead and set `CLAUDE_CODE_OAUTH_TOKEN` in the agent's
+environment on your computer. That token stays on the computer and is never sent to Dash.
+
 ## Privacy during runs
 
 - The agent masks personal identifiers (personal/taxpayer numbers, IBAN, card and document numbers,

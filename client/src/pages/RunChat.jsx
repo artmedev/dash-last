@@ -36,7 +36,7 @@ function groupMessages(messages) {
   return out;
 }
 
-export default function RunChat() {
+export default function RunChat({ onAgent }) {
   const { id } = useParams();
   const { t, tError } = useI18n();
   const [run, setRun] = useState(null);
@@ -154,7 +154,12 @@ export default function RunChat() {
           </div>
         )}
         {working && grouped.length > 0 && <div className="msg typing">{t('chat.working')}<span className="dots" /></div>}
-        {run.message && !active && <div className="msg system">{run.message}</div>}
+        {run.error_code === 'claude_signed_out' && !active ? (
+          <div className="msg system">
+            {t('chat.claudeSignedOut')}{' '}
+            <button className="primary" onClick={onAgent}>{t('chat.openAgent')}</button>
+          </div>
+        ) : run.message && !active && <div className="msg system">{run.message}</div>}
         <div ref={bottom} />
       </div>
 

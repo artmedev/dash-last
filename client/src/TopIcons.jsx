@@ -39,6 +39,13 @@ function IconMenu({ label, icon, onClick, children }) {
   );
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Claude on the user's computer is signed out, or its login ends within 3 days. */
+export const claudeNeedsSignIn = (me) =>
+  me.claude_logged_in === false ||
+  (!!me.claude_login_expires_at && new Date(me.claude_login_expires_at) - Date.now() < 3 * DAY_MS);
+
 /** Top right corner: agent status, language, profile. Explanations on hover, actions on click. */
 export default function TopIcons({ me, onAgent, onLogout }) {
   const { t, lang, setLang } = useI18n();
@@ -49,10 +56,13 @@ export default function TopIcons({ me, onAgent, onLogout }) {
     api('/me', { method: 'PATCH', body: { lang: l } }).catch(() => {});
   };
 
+  const claudeWarn = claudeNeedsSignIn(me);
+  const agentLabel = t(me.agent_online ? 'menu.agentOnline' : 'menu.agentOffline');
+
   return (
     <div className="top-icons">
       <IconMenu
-        label={t(me.agent_online ? 'menu.agentOnline' : 'menu.agentOffline')}
+        label={claudeWarn ? `${agentLabel}. ${t('menu.claudeSignIn')}` : agentLabel}
         onClick={onAgent}
         icon={(
           <span className="with-dot">
@@ -60,7 +70,7 @@ export default function TopIcons({ me, onAgent, onLogout }) {
               <rect x="4" y="7" width="16" height="12" rx="3" />
               <path d="M12 3v4M9 12h.01M15 12h.01M9.5 16h5" />
             </Icon>
-            <span className={`dot ${me.agent_online ? 'on' : ''}`} />
+            <span className={`dot ${claudeWarn ? 'warn' : me.agent_online ? 'on' : ''}`} />
           </span>
         )}
       />
