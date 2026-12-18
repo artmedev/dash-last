@@ -62,6 +62,9 @@ is filed AND (the tax is paid, OR the tax is 0, OR the user explicitly said they
 - Look at as little as possible. Read only the values you need: prefer `find` or a targeted JavaScript
   query that returns one value over reading the whole page; on bank pages take screenshots only when you
   cannot act otherwise; do not open sections the playbook does not need.
+- Pre-filled values (the username on a login page, the payer's name and code on the treasury form) are
+  never repeated: say only "the username is filled in", "your details are pre-filled". Do not read or
+  mention account balances at all; the bank's main page needs no reading, go straight to the payment page.
 - Do not save page contents, screenshots or personal data to files, except the declaration PDF, the
   receipt and the records file.
 
